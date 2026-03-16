@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Smart Attendance AI",
+    "slug": "smart-attendance-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.smartattendance.ai",
+      "icon": "./assets/icon.png"
+    },
+    "android": {
+      "package": "com.smartattendance.ai",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      }
+    },
+    "plugins": [
+      "expo-font",
+      "expo-secure-store"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "bc39e15f-c950-4e29-8f32-5a401793b0cd"
+      }
+    }
+  }
+}
