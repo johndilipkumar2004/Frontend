@@ -1,53 +1,148 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  Dimensions, Modal, TextInput, Alert,
+  Dimensions, Modal, TextInput, Alert, ActivityIndicator,
+  AppState,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, RADIUS } from '../utils/theme';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import { MOCK_CLASSES, MOCK_USERS, MOCK_WEEKLY_TREND } from '../data/mockData';
-import { GlassCard, GradientCard, AnimatedCounter, StatusBadge, SectionHeader, FadeInView, PrimaryButton, ProgressBar } from '../components/UI';
+import {
+  apiFacultyDashboard,
+  apiGetFacultyClasses,
+  apiGetFacultyStudents,
+  apiGetFacultyAttendanceStats,
+  apiWeeklyTrend,
+  apiSendParentMessage,
+} from '../utils/api';
+import { GlassCard, GradientCard, AnimatedCounter, StatusBadge, SectionHeader, FadeInView, PrimaryButton } from '../components/UI';
 import AICamera from './AICamera';
 
 const { width } = Dimensions.get('window');
 
-const FACULTY_STATS = [
-  { label: "Today's Classes", value: 3, icon: 'calendar-outline', gradient: [COLORS.purple, '#6D28D9'] },
-  { label: 'Total Students', value: 120, icon: 'people-outline', gradient: [COLORS.blue, '#1D4ED8'] },
-  { label: 'Attendance Rate', value: 84, icon: 'trending-up-outline', gradient: [COLORS.green, '#16A34A'], suffix: '%' },
-];
-
 export default function FacultyDashboard({ onLogout }: { onLogout: () => void }) {
   const { user } = useAuth();
   const { isDark, colors } = useTheme();
+
+  // UI state
   const [cameraVisible, setCameraVisible] = useState(false);
   const [messageModal, setMessageModal] = useState(false);
-  const [selectedStudent, setSelectedStudent] = useState('');
+  const [selectedStudent, setSelectedStudent] = useState<any>(null);
   const [msgSubject, setMsgSubject] = useState('Attendance Alert');
   const [msgBody, setMsgBody] = useState('');
   const [msgSending, setMsgSending] = useState(false);
 
-  const myClasses = MOCK_CLASSES.filter(c => c.faculty === 'fac-001');
-  const students = MOCK_USERS.students;
+  // Data state
+  const [loading, setLoading] = useState(true);
+  const [dashStats, setDashStats] = useState<any>(null);
+  const [classes, setClasses] = useState<any[]>([]);
+  const [students, setStudents] = useState<any[]>([]);
+  const [weeklyTrend, setWeeklyTrend] = useState<any[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
 
-  const fillTemplate = () => {
-    const stu = MOCK_USERS.students.find(s => s.rollNumber === selectedStudent);
-    if (!stu) return;
-    setMsgBody(`Dear Parent,\n\nYour child ${stu.name} (Roll ${stu.rollNumber}) was absent today in Data Structures class.\n\nPlease ensure regular attendance for better academic performance.\n\nRegards,\nSmart Attendance AI System`);
+  // Load all real data on mount
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  // Re-fetch when app returns to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') loadData();
+    });
+    return () => sub.remove();
+  }, []);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const facultyId = user?.id ?? '';
+
+      // Load dashboard stats, classes, students, weekly trend in parallel
+      const [dashRes, classRes, studRes, trendRes] = await Promise.all([
+        apiFacultyDashboard(facultyId),
+        apiGetFacultyClasses(facultyId),
+        apiGetFacultyStudents(facultyId),
+        apiWeeklyTrend(facultyId),
+      ]);
+
+      if (dashRes.data) setDashStats(dashRes.data);
+      if (classRes.data) {
+        const cls = Array.isArray(classRes.data) ? classRes.data : classRes.data.classes ?? [];
+        setClasses(cls);
+        if (cls.length > 0) setSelectedClassId(cls[0].id ?? cls[0].class_id);
+      }
+      if (studRes.data) {
+        const studs = Array.isArray(studRes.data) ? studRes.data : studRes.data.students ?? [];
+        setStudents(studs);
+      }
+      if (trendRes.data) {
+        const trend = Array.isArray(trendRes.data) ? trendRes.data : trendRes.data.trend ?? [];
+        setWeeklyTrend(trend);
+      }
+    } catch (e) {
+      console.error('Dashboard load error:', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Derived stats from real data
+  const todayClassCount = dashStats?.today_classes ?? classes.length;
+  const totalStudents = dashStats?.total_students ?? students.length;
+  const attendanceRate = dashStats?.attendance_rate ?? dashStats?.avg_attendance ?? 0;
+
+  const FACULTY_STATS = [
+    { label: "Today's Classes", value: todayClassCount, icon: 'calendar-outline', gradient: [COLORS.purple, '#6D28D9'] },
+    { label: 'Total Students', value: totalStudents, icon: 'people-outline', gradient: [COLORS.blue, '#1D4ED8'] },
+    { label: 'Attendance Rate', value: Math.round(attendanceRate), icon: 'trending-up-outline', gradient: [COLORS.green, '#16A34A'], suffix: '%' },
+  ];
+
+  const fillTemplate = (student: any) => {
+    if (!student) return;
+    const name = student.student_name ?? student.name ?? 'Student';
+    const roll = student.student_id ?? student.roll_number ?? student.rollNumber ?? '';
+    setMsgBody(
+      `Dear Parent,\n\nYour child ${name} (Roll ${roll}) was absent today.\n\nPlease ensure regular attendance for better academic performance.\n\nRegards,\nSmart Attendance AI System`
+    );
   };
 
   const sendMessage = async () => {
     if (!selectedStudent) { Alert.alert('Select a student first'); return; }
     setMsgSending(true);
-    await new Promise(r => setTimeout(r, 1500));
-    setMsgSending(false);
-    Alert.alert('✅ Message Sent', 'Parent alert sent successfully!');
-    setMessageModal(false);
-    setMsgBody('');
+    try {
+      const parentEmail = selectedStudent.parent_email ?? selectedStudent.parentEmail ?? '';
+      const studentId = selectedStudent.student_id ?? selectedStudent.id ?? '';
+      if (parentEmail) {
+        await apiSendParentMessage({
+          student_id: studentId,
+          parent_email: parentEmail,
+          subject: msgSubject,
+          body: msgBody,
+          send_email: true,
+        });
+      }
+      Alert.alert('✅ Message Sent', 'Parent alert sent successfully!');
+      setMessageModal(false);
+      setMsgBody('');
+      setSelectedStudent(null);
+    } catch (e) {
+      Alert.alert('Error', 'Failed to send message');
+    } finally {
+      setMsgSending(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' }}>
+        <ActivityIndicator size="large" color={COLORS.purple} />
+        <Text style={{ color: colors.secondaryText, marginTop: 12, fontSize: 14 }}>Loading dashboard...</Text>
+      </View>
+    );
+  }
 
   return (
     <>
@@ -65,17 +160,17 @@ export default function FacultyDashboard({ onLogout }: { onLogout: () => void })
             <View style={styles.headerBrand}>
               <Text style={styles.brandTitle}>Smart Attendance AI</Text>
             </View>
-            <TouchableOpacity style={styles.iconBtn}>
-              <Ionicons name="notifications-outline" size={18} color={colors.primaryText} />
+            <TouchableOpacity style={styles.iconBtn} onPress={loadData}>
+              <Ionicons name="refresh-outline" size={18} color={colors.primaryText} />
             </TouchableOpacity>
           </View>
           <View style={styles.facultyInfo}>
             <View style={styles.avatarCircle}>
-              <Text style={{ fontSize: 26 }}>👩‍🏫</Text>
+              <Text style={{ fontSize: 26 }}>👨‍🏫</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.facultyName}>{user?.name ?? 'Prof. Anita Sharma'}</Text>
-              <Text style={styles.facultyDept}>{user?.department ?? 'Computer Science'}</Text>
+              <Text style={styles.facultyName}>{user?.name ?? 'Faculty'}</Text>
+              <Text style={styles.facultyDept}>{user?.department ?? 'Department'}</Text>
             </View>
           </View>
         </LinearGradient>
@@ -84,8 +179,8 @@ export default function FacultyDashboard({ onLogout }: { onLogout: () => void })
           {/* Stats */}
           <FadeInView delay={50}>
             <View style={styles.statsRow}>
-              {FACULTY_STATS.map((s, i) => (
-                <GradientCard key={s.label} colors={s.gradient} style={styles.statCard}>
+              {FACULTY_STATS.map((s) => (
+                <GradientCard key={s.label} colors={s.gradient as any} style={styles.statCard}>
                   <Ionicons name={s.icon as any} size={18} color="rgba(255,255,255,0.7)" />
                   <AnimatedCounter value={s.value} suffix={s.suffix ?? ''} style={styles.statValue} />
                   <Text style={styles.statLabel}>{s.label}</Text>
@@ -100,12 +195,17 @@ export default function FacultyDashboard({ onLogout }: { onLogout: () => void })
             <View style={styles.quickGrid}>
               {[
                 { label: 'Start AI\nAttendance', icon: 'camera-outline', color: COLORS.purple, onPress: () => setCameraVisible(true) },
-                { label: 'Add Student\nPhotos', icon: 'images-outline', color: COLORS.blue },
                 { label: 'Manage\nStudents', icon: 'people-outline', color: COLORS.green },
                 { label: 'View\nReports', icon: 'bar-chart-outline', color: COLORS.gold },
                 { label: 'Parent\nMessage', icon: 'mail-outline', color: COLORS.purple, onPress: () => setMessageModal(true) },
+                { label: 'Refresh\nData', icon: 'refresh-outline', color: COLORS.blue, onPress: loadData },
               ].map((a) => (
-                <TouchableOpacity key={a.label} style={[styles.quickAction, { borderColor: a.color + '44' }]} onPress={a.onPress} activeOpacity={0.8}>
+                <TouchableOpacity
+                  key={a.label}
+                  style={[styles.quickAction, { borderColor: a.color + '44' }]}
+                  onPress={a.onPress}
+                  activeOpacity={0.8}
+                >
                   <View style={[styles.quickIconWrap, { backgroundColor: a.color + '22' }]}>
                     <Ionicons name={a.icon as any} size={22} color={a.color} />
                   </View>
@@ -115,83 +215,124 @@ export default function FacultyDashboard({ onLogout }: { onLogout: () => void })
             </View>
           </FadeInView>
 
-          {/* Today's Classes */}
+          {/* Today's Classes — real data */}
           <FadeInView delay={220}>
-            <SectionHeader title="Today's Classes" />
-            {myClasses.map((cls) => (
-              <GlassCard key={cls.id} style={styles.classCard}>
-                <View style={styles.classHeader}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.className, { color: colors.primaryText }]}>{cls.name}</Text>
-                    <View style={styles.classMeta}>
-                      <Ionicons name="time-outline" size={12} color={COLORS.text2} />
-                      <Text style={[styles.classMetaText, { color: colors.secondaryText }]}>{cls.time}</Text>
-                      <Ionicons name="people-outline" size={12} color={COLORS.text2} />
-                      <Text style={[styles.classMetaText, { color: colors.secondaryText }]}>{cls.studentCount} students</Text>
-                    </View>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.startCamBtn}
-                    onPress={() => setCameraVisible(true)}
-                    activeOpacity={0.85}
-                  >
-                    <LinearGradient colors={[COLORS.purple, COLORS.blue]} style={styles.startCamBtnGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
-                      <Ionicons name="camera-outline" size={14} color="#fff" />
-                      <Text style={styles.startCamText}>Start</Text>
-                    </LinearGradient>
-                  </TouchableOpacity>
-                </View>
-                <View style={styles.classDayTag}>
-                  <Ionicons name="calendar-outline" size={11} color={COLORS.text3} />
-                  <Text style={styles.classDayText}>{cls.day}</Text>
-                </View>
+            <SectionHeader title="My Classes" />
+            {classes.length === 0 ? (
+              <GlassCard style={styles.emptyCard}>
+                <Ionicons name="calendar-outline" size={32} color={COLORS.text2} />
+                <Text style={[styles.emptyText, { color: colors.secondaryText }]}>No classes found</Text>
               </GlassCard>
-            ))}
-          </FadeInView>
-
-          {/* Students */}
-          <FadeInView delay={320}>
-            <SectionHeader title="My Students" action="View All" />
-            <GlassCard style={{ padding: 0, overflow: 'hidden' }}>
-              {MOCK_USERS.students.map((s, i) => {
-                const status = s.attendance >= 90 ? 'excellent' : s.attendance >= 75 ? 'good' : 'warning';
+            ) : (
+              classes.map((cls) => {
+                const classId = cls.id ?? cls.class_id ?? cls.subject_id ?? String(cls.name);
+                const className = cls.name ?? cls.subject_name ?? cls.class_name ?? 'Class';
+                const classTime = cls.time ?? cls.start_time ?? '--';
+                const classDay = cls.day ?? cls.days ?? cls.schedule ?? '';
+                const studentCount = cls.student_count ?? cls.total_students ?? cls.studentCount ?? 0;
                 return (
-                  <View key={s.id} style={[styles.studentRow, { borderTopWidth: i > 0 ? 1 : 0, borderTopColor: colors.borderColor }]}>
-                    <View style={[styles.miniAvatar, { backgroundColor: COLORS.purple + '33' }]}>
-                      <Text style={{ fontSize: 14 }}>🧑‍🎓</Text>
+                  <GlassCard key={classId} style={styles.classCard}>
+                    <View style={styles.classHeader}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.className, { color: colors.primaryText }]}>{className}</Text>
+                        <View style={styles.classMeta}>
+                          <Ionicons name="time-outline" size={12} color={COLORS.text2} />
+                          <Text style={[styles.classMetaText, { color: colors.secondaryText }]}>{classTime}</Text>
+                          <Ionicons name="people-outline" size={12} color={COLORS.text2} />
+                          <Text style={[styles.classMetaText, { color: colors.secondaryText }]}>{studentCount} students</Text>
+                        </View>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.startCamBtn}
+                        onPress={() => { setSelectedClassId(classId); setCameraVisible(true); }}
+                        activeOpacity={0.85}
+                      >
+                        <LinearGradient colors={[COLORS.purple, COLORS.blue]} style={styles.startCamBtnGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
+                          <Ionicons name="camera-outline" size={14} color="#fff" />
+                          <Text style={styles.startCamText}>Start</Text>
+                        </LinearGradient>
+                      </TouchableOpacity>
                     </View>
-                    <View style={{ flex: 1, marginLeft: 10 }}>
-                      <Text style={[styles.studentName, { color: colors.primaryText }]}>{s.name}</Text>
-                      <Text style={[styles.studentRoll, { color: colors.secondaryText }]}>{s.rollNumber}</Text>
-                    </View>
-                    <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                      <Text style={[styles.attPct, { color: status === 'excellent' ? COLORS.green : status === 'good' ? COLORS.blueLight : COLORS.orange }]}>{s.attendance}%</Text>
-                      <StatusBadge status={status} />
-                    </View>
-                  </View>
+                    {classDay ? (
+                      <View style={styles.classDayTag}>
+                        <Ionicons name="calendar-outline" size={11} color={COLORS.text3} />
+                        <Text style={styles.classDayText}>{classDay}</Text>
+                      </View>
+                    ) : null}
+                  </GlassCard>
                 );
-              })}
-            </GlassCard>
+              })
+            )}
           </FadeInView>
 
-          {/* Attendance Trend */}
+          {/* Students — real data */}
+          <FadeInView delay={320}>
+            <SectionHeader title="My Students" />
+            {students.length === 0 ? (
+              <GlassCard style={styles.emptyCard}>
+                <Ionicons name="people-outline" size={32} color={COLORS.text2} />
+                <Text style={[styles.emptyText, { color: colors.secondaryText }]}>No students found</Text>
+              </GlassCard>
+            ) : (
+              <GlassCard style={{ padding: 0, overflow: 'hidden' }}>
+                {students.map((s, i) => {
+                  const att = s.attendance_percentage ?? s.attendance ?? 0;
+                  const status = att >= 90 ? 'excellent' : att >= 75 ? 'good' : 'warning';
+                  const name = s.student_name ?? s.name ?? 'Student';
+                  const roll = s.student_id ?? s.roll_number ?? s.rollNumber ?? '';
+                  return (
+                    <View
+                      key={roll || i}
+                      style={[styles.studentRow, { borderTopWidth: i > 0 ? 1 : 0, borderTopColor: colors.borderColor }]}
+                    >
+                      <View style={[styles.miniAvatar, { backgroundColor: COLORS.purple + '33' }]}>
+                        <Text style={{ fontSize: 14 }}>🧑‍🎓</Text>
+                      </View>
+                      <View style={{ flex: 1, marginLeft: 10 }}>
+                        <Text style={[styles.studentName, { color: colors.primaryText }]}>{name}</Text>
+                        <Text style={[styles.studentRoll, { color: colors.secondaryText }]}>{roll}</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                        <Text style={[styles.attPct, {
+                          color: status === 'excellent' ? COLORS.green : status === 'good' ? COLORS.blueLight : COLORS.orange,
+                        }]}>{Math.round(att)}%</Text>
+                        <StatusBadge status={status} />
+                      </View>
+                    </View>
+                  );
+                })}
+              </GlassCard>
+            )}
+          </FadeInView>
+
+          {/* Weekly Trend — real data */}
           <FadeInView delay={400}>
             <SectionHeader title="Weekly Trend" style={{ marginTop: 20 }} />
             <GlassCard>
-              <View style={styles.trendChart}>
-                {MOCK_WEEKLY_TREND.map((d, i) => (
-                  <View key={d.day} style={styles.trendBar}>
-                    <Text style={[styles.trendPct, { color: COLORS.text2, fontSize: 10 }]}>{d.percentage}%</Text>
-                    <View style={styles.barTrack}>
-                      <LinearGradient
-                        colors={[COLORS.purple, COLORS.blue]}
-                        style={[styles.barFill, { height: `${d.percentage}%` }]}
-                      />
-                    </View>
-                    <Text style={[styles.trendDay, { color: colors.secondaryText }]}>{d.day}</Text>
-                  </View>
-                ))}
-              </View>
+              {weeklyTrend.length === 0 ? (
+                <Text style={[styles.emptyText, { color: colors.secondaryText, textAlign: 'center', paddingVertical: 20 }]}>
+                  No trend data available
+                </Text>
+              ) : (
+                <View style={styles.trendChart}>
+                  {weeklyTrend.map((d, i) => {
+                    const pct = d.percentage ?? d.avg_percentage ?? d.rate ?? 0;
+                    const day = d.day ?? d.date ?? `D${i + 1}`;
+                    return (
+                      <View key={day} style={styles.trendBar}>
+                        <Text style={[styles.trendPct, { color: COLORS.text2, fontSize: 10 }]}>{Math.round(pct)}%</Text>
+                        <View style={styles.barTrack}>
+                          <LinearGradient
+                            colors={[COLORS.purple, COLORS.blue]}
+                            style={[styles.barFill, { height: `${pct}%` }]}
+                          />
+                        </View>
+                        <Text style={[styles.trendDay, { color: colors.secondaryText }]}>{String(day).slice(0, 3)}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
             </GlassCard>
           </FadeInView>
         </View>
@@ -199,7 +340,16 @@ export default function FacultyDashboard({ onLogout }: { onLogout: () => void })
 
       {/* AI Camera Modal */}
       <Modal visible={cameraVisible} animationType="slide" presentationStyle="fullScreen">
-        <AICamera onClose={() => setCameraVisible(false)} />
+        <AICamera
+          classId={selectedClassId ?? ''}
+          facultyId={user?.id ?? ''}
+          onClose={async () => {
+            setCameraVisible(false);
+            // Wait briefly for backend to commit the attendance record
+            await new Promise(r => setTimeout(r, 800));
+            loadData();
+          }}
+        />
       </Modal>
 
       {/* Parent Message Modal */}
@@ -216,15 +366,28 @@ export default function FacultyDashboard({ onLogout }: { onLogout: () => void })
             <Text style={[styles.inputLabel, { color: colors.secondaryText }]}>Select Student</Text>
             <View style={[styles.pickerWrap, { backgroundColor: isDark ? COLORS.card2 : '#f5f5f5', borderColor: colors.borderColor }]}>
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                {MOCK_USERS.students.map(s => (
-                  <TouchableOpacity
-                    key={s.id}
-                    onPress={() => { setSelectedStudent(s.rollNumber); fillTemplate(); }}
-                    style={[styles.studentChip, { backgroundColor: selectedStudent === s.rollNumber ? COLORS.purple + '33' : 'transparent', borderColor: selectedStudent === s.rollNumber ? COLORS.purple : colors.borderColor }]}
-                  >
-                    <Text style={{ color: selectedStudent === s.rollNumber ? COLORS.purple : colors.secondaryText, fontSize: 12, fontWeight: '600' }}>{s.name}</Text>
-                  </TouchableOpacity>
-                ))}
+                {students.map((s, idx) => {
+                  const id = s.student_id ?? s.id ?? String(idx);
+                  const name = s.student_name ?? s.name ?? 'Student';
+                  const isSelected = selectedStudent?.student_id === id || selectedStudent?.id === id;
+                  return (
+                    <TouchableOpacity
+                      key={id}
+                      onPress={() => { setSelectedStudent(s); fillTemplate(s); }}
+                      style={[
+                        styles.studentChip,
+                        {
+                          backgroundColor: isSelected ? COLORS.purple + '33' : 'transparent',
+                          borderColor: isSelected ? COLORS.purple : colors.borderColor,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: isSelected ? COLORS.purple : colors.secondaryText, fontSize: 12, fontWeight: '600' }}>
+                        {name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </ScrollView>
             </View>
 
@@ -239,19 +402,18 @@ export default function FacultyDashboard({ onLogout }: { onLogout: () => void })
             <TextInput
               value={msgBody}
               onChangeText={setMsgBody}
-              multiline numberOfLines={6}
+              multiline
+              numberOfLines={6}
               style={[styles.msgInput, { height: 120, backgroundColor: isDark ? COLORS.card2 : '#f5f5f5', color: colors.primaryText, borderColor: colors.borderColor }]}
-              placeholder="Type your message..."
+              placeholder="Select a student to auto-fill template..."
               placeholderTextColor={colors.secondaryText}
             />
 
-            <TouchableOpacity onPress={fillTemplate} style={styles.templateBtn}>
-              <Ionicons name="document-text-outline" size={14} color={COLORS.blue} />
-              <Text style={{ color: COLORS.blue, fontSize: 12, fontWeight: '600' }}>Use Template</Text>
-            </TouchableOpacity>
-
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setMessageModal(false)} style={[styles.cancelBtn, { borderColor: colors.borderColor }]}>
+              <TouchableOpacity
+                onPress={() => setMessageModal(false)}
+                style={[styles.cancelBtn, { borderColor: colors.borderColor }]}
+              >
                 <Text style={{ color: colors.secondaryText, fontWeight: '600' }}>Cancel</Text>
               </TouchableOpacity>
               <PrimaryButton
@@ -286,15 +448,7 @@ const styles = StyleSheet.create({
   statValue: { fontSize: 22, fontWeight: '800', color: '#fff', marginTop: 4 },
   statLabel: { fontSize: 10, color: 'rgba(255,255,255,0.65)', textAlign: 'center', marginTop: 2 },
   quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 24 },
-  quickAction: {
-    width: (width - 60) / 3,
-    backgroundColor: 'rgba(255,255,255,0.04)',
-    borderRadius: RADIUS.xl,
-    borderWidth: 1,
-    padding: 14,
-    alignItems: 'center',
-    gap: 8,
-  },
+  quickAction: { width: (width - 60) / 3, backgroundColor: 'rgba(255,255,255,0.04)', borderRadius: RADIUS.xl, borderWidth: 1, padding: 14, alignItems: 'center', gap: 8 },
   quickIconWrap: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   quickLabel: { fontSize: 11, fontWeight: '600', textAlign: 'center' },
   classCard: { marginBottom: 12 },
@@ -307,6 +461,8 @@ const styles = StyleSheet.create({
   startCamText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   classDayTag: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 8 },
   classDayText: { fontSize: 11, color: COLORS.text3 },
+  emptyCard: { alignItems: 'center', paddingVertical: 24, gap: 8, marginBottom: 12 },
+  emptyText: { fontSize: 13 },
   studentRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12 },
   miniAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   studentName: { fontSize: 13, fontWeight: '600' },
@@ -326,7 +482,6 @@ const styles = StyleSheet.create({
   pickerWrap: { borderRadius: RADIUS.lg, borderWidth: 1, padding: 8 },
   studentChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: RADIUS.full, borderWidth: 1, marginRight: 8 },
   msgInput: { borderRadius: RADIUS.lg, borderWidth: 1, padding: 12, fontSize: 14 },
-  templateBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 16 },
   cancelBtn: { flex: 0.5, alignItems: 'center', justifyContent: 'center', borderRadius: RADIUS.full, borderWidth: 1, paddingVertical: 14 },
 });

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, ReactNode } from 'react';
-import { MOCK_USERS } from '../data/mockData';
+import { apiLogin, clearAuthToken } from '../utils/api';
 
 type Role = 'admin' | 'faculty' | 'student' | null;
 
@@ -15,6 +15,7 @@ interface User {
   parentEmail?: string;
   classes?: string[];
   avatar?: string | null;
+  token?: string;
 }
 
 interface AuthContextType {
@@ -33,34 +34,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = async (identifier: string, password: string, role: string): Promise<boolean> => {
     setIsLoading(true);
-    await new Promise(r => setTimeout(r, 1000)); // simulate network
+    console.log('🔐 Attempting login:', { identifier, role, url: 'http://10.167.201.85:8000/auth/login' });
 
-    if (role === 'admin') {
-      if (identifier === MOCK_USERS.admin.email && password === MOCK_USERS.admin.password) {
-        setUser({ ...MOCK_USERS.admin, role: 'admin' });
+    try {
+      const result = await apiLogin(identifier.trim(), password, role);
+      console.log('📡 API result:', JSON.stringify(result));
+
+      if (result.error || !result.data) {
+        console.log('❌ Login error:', result.error);
         setIsLoading(false);
-        return true;
+        return false;
       }
-    } else if (role === 'faculty') {
-      const fac = MOCK_USERS.faculty.find(f => f.email === identifier && f.password === password);
-      if (fac) {
-        setUser({ ...fac, role: 'faculty' });
-        setIsLoading(false);
-        return true;
-      }
-    } else if (role === 'student') {
-      const stu = MOCK_USERS.students.find(s => s.rollNumber === identifier && s.password === password);
-      if (stu) {
-        setUser({ ...stu, role: 'student' });
-        setIsLoading(false);
-        return true;
-      }
+
+      const userData = result.data.user;
+      const token = result.data.access_token;
+
+      console.log('✅ Login success:', userData?.name, userData?.role);
+
+      setUser({
+        id: userData.id,
+        role: userData.role as Role,
+        name: userData.name,
+        email: userData.email,
+        rollNumber: userData.rollNumber || userData.roll_number || userData.student_id,
+        department: userData.department,
+        attendance: userData.attendance || 0,
+        year: userData.year ? String(userData.year) : undefined,
+        parentEmail: userData.parent_email,
+        avatar: userData.avatar_url || null,
+        token: token,
+      });
+
+      setIsLoading(false);
+      return true;
+
+    } catch (error: any) {
+      console.log('💥 Login exception type:', error?.name);
+      console.log('💥 Login exception message:', error?.message);
+      console.log('💥 Full error:', JSON.stringify(error));
+      setIsLoading(false);
+      return false;
     }
-    setIsLoading(false);
-    return false;
   };
 
-  const logout = () => setUser(null);
+  const logout = () => {
+    clearAuthToken();
+    setUser(null);
+  };
 
   return (
     <AuthContext.Provider value={{ user, role: user?.role ?? null, login, logout, isLoading }}>

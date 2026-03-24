@@ -73,7 +73,11 @@ function AppContent() {
             animationType="slide"
             presentationStyle="fullScreen"
           >
-            <AICamera onClose={() => setCameraVisible(false)} />
+            <AICamera
+              classId=""
+              facultyId=""
+              onClose={() => setCameraVisible(false)}
+            />
           </Modal>
         </View>
       )}
